@@ -14,6 +14,7 @@ import AdminSettingsFeature from '@/views/admin/features/AdminSettingsFeature.vu
 import AdminAuditFeature from '@/views/admin/features/AdminAuditFeature.vue'
 import AdminDepositFeature from '@/views/admin/features/AdminDepositFeature.vue'
 
+
 // ==========================================
 // ADMIN STATE
 // ==========================================
@@ -43,7 +44,7 @@ const transactionStatus = ref('all')
 // ==========================================
 const sectionTitles: Record<string, string> = {
   overview: 'Overview',
-  organizations: 'Organizations',
+  organizations: 'Organizations & Personal Accounts',
   loans: 'Loan management',
   queues: 'Approval queues',
   deposits: 'Deposit transactions',

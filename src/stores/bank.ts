@@ -63,6 +63,20 @@ type Request = {
   note?: string
 }
 
+type ApprovalCollection =
+  | 'users'
+  | 'loans'
+  | 'organizations'
+  | 'requests'
+
+type LoginResult =
+  | 'otp-required'
+  | 'success'
+  | 'invalid'
+  | 'locked'
+  | 'role-mismatch'
+  | 'otp-invalid'
+
 const seedUsers: User[] = [
   {
     id: 1,
@@ -97,14 +111,6 @@ function read<T>(key: string, fallback: T): T {
   }
 }
 
-type LoginResult =
-  | 'otp-required'
-  | 'success'
-  | 'invalid'
-  | 'locked'
-  | 'role-mismatch'
-  | 'otp-invalid'
-
 function dateString(date: Date): string {
   const year = date.getFullYear()
   const month = String(date.getMonth() + 1).padStart(2, '0')
@@ -135,8 +141,9 @@ function addMonths(dateValue: string, months: number): string {
 }
 
 export const useBankStore = defineStore('bank', () => {
-  // SHARED DATA
-  // Money values are stored in centavos.
+  // DATA
+  // All stored monetary amounts are in centavos.
+  // Example: PHP 100.00 = 10000 centavos.
 
   const users = ref<User[]>(
     read('bancsu-users', seedUsers),
@@ -227,7 +234,9 @@ export const useBankStore = defineStore('bank', () => {
   )
 
   const isAdmin = computed(
-    () => currentUser.value?.role === 'admin',
+    () =>
+      currentUser.value?.role === 'admin' &&
+      currentUser.value.status === 'active',
   )
 
   const isOrganization = computed(
@@ -253,35 +262,39 @@ export const useBankStore = defineStore('bank', () => {
   // SAVE DATA
 
   function persist() {
-    localStorage.setItem(
-      'bancsu-users',
-      JSON.stringify(users.value),
-    )
+    try {
+      localStorage.setItem(
+        'bancsu-users',
+        JSON.stringify(users.value),
+      )
 
-    localStorage.setItem(
-      'bancsu-transactions',
-      JSON.stringify(transactions.value),
-    )
+      localStorage.setItem(
+        'bancsu-transactions',
+        JSON.stringify(transactions.value),
+      )
 
-    localStorage.setItem(
-      'bancsu-loans',
-      JSON.stringify(loans.value),
-    )
+      localStorage.setItem(
+        'bancsu-loans',
+        JSON.stringify(loans.value),
+      )
 
-    localStorage.setItem(
-      'bancsu-organizations',
-      JSON.stringify(organizations.value),
-    )
+      localStorage.setItem(
+        'bancsu-organizations',
+        JSON.stringify(organizations.value),
+      )
 
-    localStorage.setItem(
-      'bancsu-requests',
-      JSON.stringify(requests.value),
-    )
+      localStorage.setItem(
+        'bancsu-requests',
+        JSON.stringify(requests.value),
+      )
 
-    localStorage.setItem(
-      'bancsu-current-user',
-      JSON.stringify(currentUserId.value),
-    )
+      localStorage.setItem(
+        'bancsu-current-user',
+        JSON.stringify(currentUserId.value),
+      )
+    } catch (error) {
+      console.error('Unable to save BanCSU data:', error)
+    }
   }
 
   watch(
@@ -389,9 +402,31 @@ export const useBankStore = defineStore('bank', () => {
         item.email.toLowerCase() === normalizedUsername,
     )
 
-    if (!user || user.status !== 'active') {
+    if (!user) {
       authError.value =
-        'Invalid credentials or inactive account.'
+        'Account not found. Check your login details.'
+      return 'invalid'
+    }
+
+    if (
+      user.status.toLowerCase() === 'pending'
+    ) {
+      authError.value =
+        'Your account is awaiting administrator approval.'
+      return 'invalid'
+    }
+
+    if (
+      user.status.toLowerCase() === 'rejected'
+    ) {
+      authError.value =
+        'Your registration was rejected. Please contact the administrator.'
+      return 'invalid'
+    }
+
+    if (user.status !== 'active') {
+      authError.value =
+        'This account is not active. Please contact the administrator.'
       return 'invalid'
     }
 
@@ -456,77 +491,192 @@ export const useBankStore = defineStore('bank', () => {
   function logout() {
     currentUserId.value = null
     pendingLoginId.value = null
+    authError.value = ''
     persist()
   }
 
-  // REGISTRATION
 
-  function register(
+  // REGISTRATION
+  // New member and organization accounts require admin approval.
+
+  async function register(
     fullName: string,
     username: string,
     email: string,
     password: string,
     role: 'member' | 'organization' = 'member',
     organizationName = '',
-  ) {
-    const duplicate = users.value.some(
-      (user) =>
-        user.username.toLowerCase() === username.toLowerCase() ||
-        user.email.toLowerCase() === email.toLowerCase(),
-    )
+  ): Promise<boolean> {
+    authError.value = ''
 
-    if (duplicate) return false
+    const cleanName = fullName.trim()
+    const cleanUsername = username.trim()
+    const cleanEmail = email.trim().toLowerCase()
+    const cleanOrganizationName = organizationName.trim()
 
-    const id =
-      Math.max(0, ...users.value.map((user) => user.id)) + 1
-
-    const accountNumber = String(10000000 + id * 173)
-
-    users.value.push({
-      id,
-      fullName,
-      username,
-      email,
-      role,
-      status: role === 'organization' ? 'pending' : 'active',
-      balance: 0,
-      accountNumber,
-      accountType:
-        role === 'organization' ? 'Organization' : 'Savings',
-      ...(role === 'organization'
-        ? { organizationName }
-        : {}),
-    })
-
-    localStorage.setItem(
-      `bancsu-password-${id}`,
-      password,
-    )
-
-    if (role === 'organization') {
-      organizations.value.unshift({
-        id,
-        name: organizationName,
-        representative: fullName,
-        status: 'Pending',
-        email,
-      })
+    if (!cleanName || !cleanUsername || !cleanEmail || !password.trim()) {
+      authError.value = 'Please complete all required fields.'
+      return false
     }
 
-    persist()
-    return true
+    if (password.length < 6) {
+      authError.value = 'Password must contain at least 6 characters.'
+      return false
+    }
+
+    if (role === 'organization' && !cleanOrganizationName) {
+      authError.value = 'Enter your organization name.'
+      return false
+    }
+
+    try {
+      // Read the server's current user records.
+      const response = await fetch('http://localhost:3001/users')
+
+      if (!response.ok) {
+        throw new Error('Cannot connect to JSON Server. Check port 3001.')
+      }
+
+      const serverUsers: User[] = await response.json()
+
+      // Check server and local accounts without duplicate ID checks.
+      const duplicate = serverUsers.some(
+        (user) =>
+          user.username.toLowerCase() === cleanUsername.toLowerCase() ||
+          user.email.toLowerCase() === cleanEmail,
+      )
+
+      if (duplicate) {
+        authError.value = 'That username or email is already registered.'
+        return false
+      }
+
+      const newUser = {
+        fullName: cleanName,
+        username: cleanUsername,
+        email: cleanEmail,
+        role,
+        status: 'pending',
+        balance: 0,
+        accountNumber: '',
+        accountType: role === 'organization' ? 'Organization' : 'Savings',
+        ...(role === 'organization'
+          ? { organizationName: cleanOrganizationName }
+          : {}),
+      }
+
+      // Create the user record on JSON Server.
+      const createResponse = await fetch('http://localhost:3001/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newUser),
+      })
+
+      if (!createResponse.ok) {
+        throw new Error('JSON Server could not create the account.')
+      }
+
+      const savedUser: User = await createResponse.json()
+
+      // Save the account number to the server.
+      savedUser.accountNumber = String(
+        10000000 + Number(savedUser.id) * 173,
+      )
+
+      const updateResponse = await fetch(
+        `http://localhost:3001/users/${savedUser.id}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            accountNumber: savedUser.accountNumber,
+          }),
+        },
+      )
+
+      if (!updateResponse.ok) {
+        throw new Error(
+          'Account created, but saving its account number failed.',
+        )
+      }
+
+      // Add the user to Pinia immediately so the admin UI can see it.
+      const localIndex = users.value.findIndex(
+        (user) => user.id === savedUser.id,
+      )
+
+      if (localIndex === -1) {
+        users.value.push(savedUser)
+      } else {
+        users.value[localIndex] = savedUser
+      }
+
+      // Keep compatibility with the existing local login implementation.
+      localStorage.setItem(
+        `bancsu-password-${savedUser.id}`,
+        password,
+      )
+
+      // Save organization information when applicable.
+      if (role === 'organization') {
+        const organization = {
+          id: savedUser.id,
+          name: cleanOrganizationName,
+          representative: cleanName,
+          status: 'Pending',
+          email: cleanEmail,
+        }
+
+        const orgResponse = await fetch(
+          'http://localhost:3001/organizations',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(organization),
+          },
+        )
+
+        if (!orgResponse.ok) {
+          throw new Error(
+            'User created, but saving the organization failed.',
+          )
+        }
+
+        const exists = organizations.value.some(
+          (item) => item.id === organization.id,
+        )
+
+        if (!exists) {
+          organizations.value.unshift(organization)
+        }
+      }
+
+      persist()
+      authError.value = ''
+      return true
+    } catch (error) {
+      console.error('Registration error:', error)
+
+      authError.value =
+        error instanceof Error
+          ? error.message
+          : 'Registration failed. Please try again.'
+
+      return false
+    }
   }
 
   // TRANSACTION PIN
-  // Default demo PIN: 123456
+  // Demo PIN: 123456
 
-  function verifyPin(pin: string) {
+  function verifyPin(pin: string): boolean {
     const savedPin = localStorage.getItem(
       `bancsu-pin-${currentUserId.value}`,
     )
 
     return pin === (savedPin || '123456')
   }
+
 
   // DEPOSITS, WITHDRAWALS, AND TRANSFERS
   // Amounts must be in centavos.
@@ -536,28 +686,39 @@ export const useBankStore = defineStore('bank', () => {
     amount: number,
     description: string,
     pin?: string,
-  ) {
+  ): boolean {
     const sender = currentUser.value
 
     if (
       !sender ||
+      !['member', 'organization'].includes(sender.role) ||
+      sender.status !== 'active' ||
       !Number.isSafeInteger(amount) ||
       amount <= 0
     ) {
       return false
     }
 
-    if (
-      ['Withdrawal', 'Transfer'].includes(type) &&
-      !verifyPin(pin || '')
-    ) {
+    // Cash withdrawals must use an admin-approved request.
+    if (type === 'Withdrawal') {
+      authError.value =
+        'Please submit a withdrawal request for admin approval.'
       return false
     }
 
     if (
-      ['Withdrawal', 'Transfer'].includes(type) &&
+      type === 'Transfer' &&
+      !verifyPin(pin || '')
+    ) {
+      authError.value = 'Incorrect transaction PIN.'
+      return false
+    }
+
+    if (
+      type === 'Transfer' &&
       sender.balance < amount
     ) {
+      authError.value = 'Insufficient balance.'
       return false
     }
 
@@ -579,7 +740,10 @@ export const useBankStore = defineStore('bank', () => {
           user.status === 'active',
       )
 
-      if (!recipient) return false
+      if (!recipient) {
+        authError.value = 'Recipient account was not found.'
+        return false
+      }
 
       sender.balance -= amount
       recipient.balance += amount
@@ -590,7 +754,7 @@ export const useBankStore = defineStore('bank', () => {
       transactions.value.unshift({
         id: Date.now(),
         userId: sender.id,
-        type,
+        type: 'Transfer',
         description: `Transfer to ${recipient.fullName}`,
         amount,
         status: 'Completed',
@@ -611,16 +775,17 @@ export const useBankStore = defineStore('bank', () => {
         relatedUserId: sender.id,
       })
 
+      authError.value = ''
       persist()
       return true
     }
 
-    if (type === 'Withdrawal') {
-      sender.balance -= amount
-    }
-
     if (type === 'Deposit') {
+      // Cash deposits should use requestDeposit().
+      // This direct operation is retained for existing workflows.
       sender.balance += amount
+    } else {
+      return false
     }
 
     transactions.value.unshift({
@@ -635,11 +800,12 @@ export const useBankStore = defineStore('bank', () => {
         `BCS-${Date.now().toString(36).toUpperCase()}`,
     })
 
+    authError.value = ''
     persist()
     return true
   }
 
-  // Member/organization cash deposit requests await approval.
+  // MEMBER/ORGANIZATION CASH DEPOSIT REQUESTS
 
   function requestDeposit(
     amount: number,
@@ -650,9 +816,14 @@ export const useBankStore = defineStore('bank', () => {
     if (
       !user ||
       !['member', 'organization'].includes(user.role) ||
-      !Number.isSafeInteger(amount) ||
-      amount <= 0
+      user.status !== 'active'
     ) {
+      authError.value = 'Your account cannot request a deposit.'
+      return false
+    }
+
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      authError.value = 'Enter a valid deposit amount.'
       return false
     }
 
@@ -671,11 +842,78 @@ export const useBankStore = defineStore('bank', () => {
       note: note.trim(),
     })
 
+    authError.value = ''
     persist()
     return true
   }
 
-  // Admin/cashier posts a verified deposit to a selected account.
+  // MEMBER/ORGANIZATION CASH WITHDRAWAL REQUESTS
+  // The balance is NOT deducted until admin approval.
+
+  function requestWithdrawal(
+    amount: number,
+    description = 'Withdrawal request',
+  ): boolean {
+    const user = currentUser.value
+
+    if (!user) {
+      authError.value = 'Please log in to continue.'
+      return false
+    }
+
+    if (
+      !['member', 'organization'].includes(user.role) ||
+      user.status !== 'active'
+    ) {
+      authError.value =
+        'Your account cannot request a withdrawal.'
+      return false
+    }
+
+    if (!Number.isSafeInteger(amount) || amount <= 0) {
+      authError.value = 'Enter a valid withdrawal amount.'
+      return false
+    }
+
+    if (user.balance < amount) {
+      authError.value = 'Insufficient balance.'
+      return false
+    }
+
+    const hasPendingWithdrawal = requests.value.some(
+      (request) =>
+        request.userId === user.id &&
+        request.type === 'Withdrawal' &&
+        request.status.toLowerCase() === 'pending',
+    )
+
+    if (hasPendingWithdrawal) {
+      authError.value =
+        'You already have a pending withdrawal request.'
+      return false
+    }
+
+    requests.value.unshift({
+      id:
+        Math.max(0, ...requests.value.map((item) => item.id)) + 1,
+      userId: user.id,
+      user:
+        user.role === 'organization'
+          ? user.organizationName || user.fullName
+          : user.fullName,
+      type: 'Withdrawal',
+      amount,
+      status: 'Pending',
+      date: new Date().toISOString(),
+      note: description.trim(),
+    })
+
+    authError.value = ''
+    persist()
+    return true
+  }
+
+  // ADMIN/CASHIER POSTS A VERIFIED DEPOSIT
 
   function adminDeposit(
     userId: number,
@@ -728,21 +966,24 @@ export const useBankStore = defineStore('bank', () => {
     amount: number,
     purpose: string,
     termMonths: number,
-  ) {
+  ): void {
     const user = currentUser.value
 
     if (
       !user ||
+      !['member', 'organization'].includes(user.role) ||
+      user.status !== 'active' ||
       !Number.isFinite(amount) ||
       amount <= 0 ||
       !Number.isInteger(termMonths) ||
-      termMonths <= 0
+      termMonths <= 0 ||
+      !purpose.trim()
     ) {
+      authError.value = 'Check your loan application details.'
       return
     }
 
-    const today = new Date()
-    const applicationDate = dateString(today)
+    const applicationDate = dateString(new Date())
     const dueDate = addMonths(applicationDate, termMonths)
 
     const applicant =
@@ -751,12 +992,12 @@ export const useBankStore = defineStore('bank', () => {
         : user.fullName
 
     loans.value.unshift({
-      id: Date.now(),
+      id: Math.max(0, ...loans.value.map((loan) => loan.id)) + 1,
       userId: user.id,
       applicant,
       principal: Math.round(amount * 100),
       paid: 0,
-      purpose,
+      purpose: purpose.trim(),
       termMonths,
       status: 'Pending',
       date: applicationDate,
@@ -764,6 +1005,7 @@ export const useBankStore = defineStore('bank', () => {
       interestRate: 3.5,
     })
 
+    authError.value = ''
     persist()
   }
 
@@ -774,7 +1016,7 @@ export const useBankStore = defineStore('bank', () => {
     loanId: number,
     amount: number,
     pin: string,
-  ) {
+  ): boolean {
     const user = currentUser.value
 
     const loan = loans.value.find(
@@ -785,9 +1027,11 @@ export const useBankStore = defineStore('bank', () => {
 
     if (
       !user ||
+      user.status !== 'active' ||
       !loan ||
       !['Approved', 'Active'].includes(loan.status)
     ) {
+      authError.value = 'This loan cannot be repaid.'
       return false
     }
 
@@ -796,6 +1040,8 @@ export const useBankStore = defineStore('bank', () => {
       amount <= 0 ||
       !verifyPin(pin)
     ) {
+      authError.value =
+        'Enter a valid amount and transaction PIN.'
       return false
     }
 
@@ -809,6 +1055,8 @@ export const useBankStore = defineStore('bank', () => {
       amount > outstanding ||
       amount > user.balance
     ) {
+      authError.value =
+        'Check your outstanding loan amount and available balance.'
       return false
     }
 
@@ -848,118 +1096,226 @@ export const useBankStore = defineStore('bank', () => {
         `BCS-LOAN-${Date.now().toString(36).toUpperCase()}`,
     })
 
+    authError.value = ''
     persist()
     return true
   }
 
   // ADMIN APPROVALS
+  // Only an active administrator can approve or reject records.
 
   function adminDecision(
-    collection: 'loans' | 'organizations' | 'requests',
+    collection: ApprovalCollection,
     id: number,
     status: string,
-  ) {
-    const lists = {
-      loans: loans.value,
-      organizations: organizations.value,
-      requests: requests.value,
-    }
-
-    const list = lists[collection] as Array<any>
-    const item = list.find((entry) => entry.id === id)
-
-    if (!item) return false
+  ): boolean {
+    if (!isAdmin.value) return false
 
     if (
-      status === 'Approved' &&
-      item.status !== 'Pending'
+      status !== 'Approved' &&
+      status !== 'Rejected'
     ) {
       return false
     }
 
-    // Credit the borrower's balance once on loan approval.
-    if (
-      collection === 'loans' &&
-      status === 'Approved'
-    ) {
-      if (item.status !== 'Pending') return false
+    // MEMBER ACCOUNT APPROVALS
 
-      const borrower = users.value.find(
-        (user) => user.id === item.userId,
+    if (collection === 'users') {
+      const user = users.value.find(
+        (entry) =>
+          entry.id === id &&
+          entry.role === 'member',
       )
 
-      if (!borrower || borrower.status !== 'active') {
+      if (
+        !user ||
+        user.status.toLowerCase() !== 'pending'
+      ) {
         return false
       }
 
-      borrower.balance += item.principal
-      item.status = 'Approved'
-
-      transactions.value.unshift({
-        id: Date.now(),
-        userId: borrower.id,
-        type: 'Loan Disbursement',
-        description: `Approved loan - ${item.purpose}`,
-        amount: item.principal,
-        status: 'Completed',
-        date: new Date().toISOString(),
-        reference: `BCS-LOAN-${item.id}`,
-      })
+      user.status =
+        status === 'Approved' ? 'active' : 'rejected'
 
       persist()
       return true
     }
 
-    item.status = status
+    // ORGANIZATION APPROVALS
 
     if (collection === 'organizations') {
-      const user = users.value.find(
+      const organization = organizations.value.find(
         (entry) => entry.id === id,
       )
 
-      if (user) {
-        user.status =
-          status === 'Approved' ? 'active' : 'suspended'
+      const user = users.value.find(
+        (entry) =>
+          entry.id === id &&
+          entry.role === 'organization',
+      )
+
+      if (
+        !organization ||
+        organization.status.toLowerCase() !== 'pending' ||
+        !user ||
+        user.status.toLowerCase() !== 'pending'
+      ) {
+        return false
       }
+
+      organization.status = status
+
+      user.status =
+        status === 'Approved' ? 'active' : 'rejected'
+
+      persist()
+      return true
     }
 
-    if (
-      collection === 'requests' &&
-      status === 'Approved'
-    ) {
-      const request = item as Request
+    // LOAN APPROVALS
+
+    if (collection === 'loans') {
+      const loan = loans.value.find(
+        (entry) => entry.id === id,
+      )
+
+      if (
+        !loan ||
+        loan.status.toLowerCase() !== 'pending'
+      ) {
+        return false
+      }
+
+      if (status === 'Approved') {
+        const borrower = users.value.find(
+          (user) => user.id === loan.userId,
+        )
+
+        if (
+          !borrower ||
+          borrower.status !== 'active' ||
+          !['member', 'organization'].includes(
+            borrower.role,
+          )
+        ) {
+          return false
+        }
+
+        borrower.balance += loan.principal
+        loan.status = 'Approved'
+
+        transactions.value.unshift({
+          id: Date.now(),
+          userId: borrower.id,
+          type: 'Loan Disbursement',
+          description: `Approved loan - ${loan.purpose}`,
+          amount: loan.principal,
+          status: 'Completed',
+          date: new Date().toISOString(),
+          reference: `BCS-LOAN-${loan.id}`,
+        })
+      } else {
+        loan.status = 'Rejected'
+      }
+
+      persist()
+      return true
+    }
+
+    // DEPOSIT AND WITHDRAWAL REQUESTS
+
+    if (collection === 'requests') {
+      const request = requests.value.find(
+        (entry) => entry.id === id,
+      )
+
+      if (
+        !request ||
+        request.status.toLowerCase() !== 'pending'
+      ) {
+        return false
+      }
 
       const user = users.value.find(
         (entry) => entry.id === request.userId,
       )
 
-      if (user && request.type === 'Deposit') {
-        user.balance += request.amount
-
-        transactions.value.unshift({
-          id: Date.now(),
-          userId: user.id,
-          type: 'Deposit',
-          description: 'Cash deposit approved by cashier/admin',
-          amount: request.amount,
-          status: 'Completed',
-          date: new Date().toISOString(),
-          reference:
-            `BCS-DEP-${Date.now().toString(36).toUpperCase()}`,
-        })
+      if (
+        !Number.isSafeInteger(request.amount) ||
+        request.amount <= 0
+      ) {
+        return false
       }
 
       if (
-        user &&
-        request.type === 'Withdrawal' &&
-        user.balance >= request.amount
+        status === 'Approved' &&
+        (
+          !user ||
+          user.status !== 'active' ||
+          !['member', 'organization'].includes(user.role)
+        )
       ) {
-        user.balance -= request.amount
+        return false
       }
+
+      // Check the balance again at approval time.
+      if (
+        status === 'Approved' &&
+        request.type === 'Withdrawal' &&
+        user &&
+        user.balance < request.amount
+      ) {
+        return false
+      }
+
+      if (status === 'Approved') {
+        if (user && request.type === 'Deposit') {
+          user.balance += request.amount
+
+          transactions.value.unshift({
+            id: Date.now(),
+            userId: user.id,
+            type: 'Deposit',
+            description: 'Cash deposit approved by cashier/admin',
+            amount: request.amount,
+            status: 'Completed',
+            date: new Date().toISOString(),
+            reference:
+              `BCS-DEP-${Date.now().toString(36).toUpperCase()}`,
+          })
+        } else if (
+          user &&
+          request.type === 'Withdrawal'
+        ) {
+          user.balance -= request.amount
+
+          transactions.value.unshift({
+            id: Date.now(),
+            userId: user.id,
+            type: 'Withdrawal',
+            description:
+              request.note?.trim() ||
+              'Withdrawal approved by admin',
+            amount: request.amount,
+            status: 'Completed',
+            date: new Date().toISOString(),
+            reference:
+              `BCS-WDR-${Date.now().toString(36).toUpperCase()}`,
+          })
+        } else {
+          return false
+        }
+
+        request.status = 'Approved'
+      } else {
+        request.status = 'Rejected'
+      }
+
+      persist()
+      return true
     }
 
-    persist()
-    return true
+    return false
   }
 
   // DELETE A LOAN (ADMIN ONLY)
@@ -984,24 +1340,57 @@ export const useBankStore = defineStore('bank', () => {
   function updateProfile(
     fullName: string,
     email: string,
-  ) {
-    if (!currentUser.value) return
+  ): void {
+    const user = currentUser.value
 
-    currentUser.value.fullName = fullName
-    currentUser.value.email = email
+    if (!user) return
+
+    const cleanName = fullName.trim()
+    const cleanEmail = email.trim().toLowerCase()
+
+    if (!cleanName || !cleanEmail) {
+      authError.value = 'Name and email are required.'
+      return
+    }
+
+    const emailTaken = users.value.some(
+      (entry) =>
+        entry.id !== user.id &&
+        entry.email.toLowerCase() === cleanEmail,
+    )
+
+    if (emailTaken) {
+      authError.value = 'That email is already in use.'
+      return
+    }
+
+    user.fullName = cleanName
+    user.email = cleanEmail
 
     for (const loan of loans.value) {
-      if (loan.userId === currentUser.value.id) {
+      if (loan.userId === user.id) {
         loan.applicant =
-          currentUser.value.role === 'organization'
-            ? currentUser.value.organizationName ||
-              currentUser.value.fullName
-            : currentUser.value.fullName
+          user.role === 'organization'
+            ? user.organizationName || user.fullName
+            : user.fullName
       }
     }
 
+    for (const organization of organizations.value) {
+      if (
+        organization.id === user.id &&
+        user.role === 'organization'
+      ) {
+        organization.representative = cleanName
+        organization.email = cleanEmail
+      }
+    }
+
+    authError.value = ''
     persist()
   }
+
+  // EXPOSE STORE STATE AND ACTIONS
 
   return {
     users,
@@ -1025,6 +1414,7 @@ export const useBankStore = defineStore('bank', () => {
 
     record,
     requestDeposit,
+    requestWithdrawal,
     adminDeposit,
     applyLoan,
     repayLoan,

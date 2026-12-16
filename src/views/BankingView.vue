@@ -1,10 +1,16 @@
 
 <script setup lang="ts">
-import { computed, ref, nextTick, onBeforeUnmount, provide } from 'vue'
+import {
+  computed,
+  ref,
+  nextTick,
+  onBeforeUnmount,
+  provide,
+} from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import QRCode from 'qrcode.vue'
 import { Html5Qrcode } from 'html5-qrcode'
 import { useBankStore } from '@/stores/bank'
+
 import MemberMoneyFeature from '@/views/member/features/MemberMoneyFeature.vue'
 import MemberHistoryFeature from '@/views/member/features/MemberHistoryFeature.vue'
 import MemberQrFeature from '@/views/member/features/MemberQrFeature.vue'
@@ -19,11 +25,13 @@ const route = useRoute()
 const router = useRouter()
 
 const amount = ref('')
+
 const recipient = ref(
   typeof route.query.recipient === 'string'
     ? route.query.recipient
     : '',
 )
+
 const note = ref('')
 const pin = ref('')
 const purpose = ref('School expenses')
@@ -49,7 +57,13 @@ const titles: Record<string, string> = {
   profile: 'My profile',
 }
 
-const pageTitle = computed(() => titles[props.page] || 'BanCSU')
+const pageTitle = computed(
+  () => titles[props.page] || 'BanCSU',
+)
+
+// =========================================================
+// TRANSFER, DEPOSIT, AND WITHDRAWAL
+// =========================================================
 
 function submitMoney() {
   message.value = ''
@@ -57,13 +71,17 @@ function submitMoney() {
 
   const value = Math.round(Number(amount.value) * 100)
 
-  if (!Number.isFinite(value) || value <= 0) {
-    error.value = 'Enter an amount greater than zero.'
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    error.value = 'Enter a valid amount greater than zero.'
     return
   }
 
-  if (props.page === 'transfer' && !recipient.value.trim()) {
-    error.value = 'Enter a recipient account number, username, or email.'
+  if (
+    props.page === 'transfer' &&
+    !recipient.value.trim()
+  ) {
+    error.value =
+      'Enter a recipient account number, username, or email.'
     return
   }
 
@@ -75,41 +93,87 @@ function submitMoney() {
     return
   }
 
-  const type =
-    props.page === 'deposit'
-      ? 'Deposit'
-      : props.page === 'withdraw'
-        ? 'Withdrawal'
-        : 'Transfer'
-
-  const description =
-    props.page === 'transfer'
-      ? `Transfer to ${recipient.value}`
-      : props.page === 'deposit'
-        ? 'Cash deposit'
-        : 'Cash withdrawal'
+  // -------------------------------------------------------
+  // DEPOSIT
+  // Deposit requests require admin/cashier approval.
+  // -------------------------------------------------------
 
   if (props.page === 'deposit') {
-    if (!bank.requestDeposit(value, note.value)) {
-      error.value = 'Unable to submit your deposit request. Please sign in again and try once more.'
-      return
-    }
-    message.value = 'Deposit request sent to the cashier/admin. Your balance will update after it is approved.'
-  } else {
-    if (!bank.record(type, value, description, pin.value)) {
+    const success = bank.requestDeposit(
+      value,
+      note.value,
+    )
+
+    if (!success) {
       error.value =
-        props.page === 'transfer'
-          ? 'Transaction failed. Check the recipient, PIN, and available balance.'
-          : 'Transaction failed. Check your PIN and available balance.'
+        'Unable to submit your deposit request. Check your account status and try again.'
       return
     }
-    message.value = `${type} completed successfully.`
+
+    message.value =
+      'Deposit request submitted successfully. Your balance will update after admin approval.'
   }
+
+// -------------------------------------------------------
+// WITHDRAWAL
+// Create a pending request; do not deduct the balance here.
+// -------------------------------------------------------
+
+else if (props.page === 'withdraw') {
+  const success = bank.requestWithdrawal(
+    value,
+    note.value,
+  )
+
+  if (!success) {
+    error.value =
+      'Withdrawal request failed. Check your account status and available balance.'
+    return
+  }
+
+  message.value =
+    'Withdrawal request submitted successfully. Your balance will update after admin approval.'
+}
+  // -------------------------------------------------------
+  // TRANSFER
+  // Transfers are completed immediately by the store.
+  // -------------------------------------------------------
+
+  else if (props.page === 'transfer') {
+    const description =
+      `Transfer to ${recipient.value.trim()}`
+
+    const success = bank.record(
+      'Transfer',
+      value,
+      description,
+      pin.value,
+    )
+
+    if (!success) {
+      error.value =
+        'Transfer failed. Check the recipient, PIN, and available balance.'
+      return
+    }
+
+    message.value = 'Transfer completed successfully.'
+  }
+
+  else {
+    error.value = 'Unsupported transaction type.'
+    return
+  }
+
+  // Clear form fields only after a successful submission.
   amount.value = ''
   recipient.value = ''
   note.value = ''
   pin.value = ''
 }
+
+// =========================================================
+// LOAN APPLICATION
+// =========================================================
 
 function applyLoan() {
   error.value = ''
@@ -117,20 +181,52 @@ function applyLoan() {
 
   const value = Number(amount.value)
 
-  if (!value || value <= 0) {
+  if (!Number.isFinite(value) || value <= 0) {
     error.value = 'Enter a valid loan amount.'
     return
   }
 
-  bank.applyLoan(value, purpose.value, Number(term.value))
-  message.value = 'Loan application submitted for review.'
+  if (!Number.isInteger(Number(term.value)) || Number(term.value) <= 0) {
+    error.value = 'Enter a valid loan term.'
+    return
+  }
+
+  bank.applyLoan(
+    value,
+    purpose.value,
+    Number(term.value),
+  )
+
+  message.value =
+    'Loan application submitted for review.'
+
   amount.value = ''
 }
 
+// =========================================================
+// PROFILE
+// =========================================================
+
 function saveProfile() {
-  bank.updateProfile(fullName.value, email.value)
+  error.value = ''
+  message.value = ''
+
+  if (!fullName.value.trim() || !email.value.trim()) {
+    error.value = 'Name and email are required.'
+    return
+  }
+
+  bank.updateProfile(
+    fullName.value.trim(),
+    email.value.trim(),
+  )
+
   message.value = 'Profile updated successfully.'
 }
+
+// =========================================================
+// COPY ACCOUNT NUMBER
+// =========================================================
 
 async function copyAccount() {
   const accountNumber = bank.currentUser?.accountNumber
@@ -143,14 +239,22 @@ async function copyAccount() {
 
   try {
     await navigator.clipboard.writeText(accountNumber)
-    message.value = 'Account number copied successfully.'
+
+    message.value =
+      'Account number copied successfully.'
+
     error.value = ''
   } catch {
     message.value = ''
+
     error.value =
       'Unable to copy. Please copy your account number manually.'
   }
 }
+
+// =========================================================
+// QR CODE
+// =========================================================
 
 const qrPayload = computed(() =>
   JSON.stringify({
@@ -171,10 +275,13 @@ function saveQr() {
     return
   }
 
-  const source = new XMLSerializer().serializeToString(svg)
+  const source =
+    new XMLSerializer().serializeToString(svg)
+
   const blob = new Blob([source], {
     type: 'image/svg+xml;charset=utf-8',
   })
+
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
 
@@ -185,31 +292,42 @@ function saveQr() {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
+// =========================================================
+// QR SCANNER
+// =========================================================
+
 async function startScanner() {
-  if (isStartingScanner.value || scannerActive.value) return
+  if (isStartingScanner.value || scannerActive.value) {
+    return
+  }
 
   isStartingScanner.value = true
   scanMessage.value = 'Preparing camera...'
 
   await nextTick()
 
-  const reader = document.getElementById('bancsu-qr-reader')
+  const reader = document.getElementById(
+    'bancsu-qr-reader',
+  )
 
   if (!reader) {
     scanMessage.value =
       'Scanner area not found. Please leave this page and open Scan QR again.'
+
     isStartingScanner.value = false
     return
   }
 
   try {
-    // Clean up any previous scanner before retrying.
     await stopScanner()
 
     scanMessage.value =
       'Requesting camera access. Please allow access if Chrome asks.'
 
-    const qrScanner = new Html5Qrcode('bancsu-qr-reader')
+    const qrScanner = new Html5Qrcode(
+      'bancsu-qr-reader',
+    )
+
     scanner = qrScanner
 
     await qrScanner.start(
@@ -223,26 +341,31 @@ async function startScanner() {
         void handleScannedCode(decodedText)
       },
       () => {
-        // QR codes may not be detected in every video frame.
+        // A QR code may not be detected in every video frame.
       },
     )
 
     scannerActive.value = true
+
     scanMessage.value =
       'Camera is active. Point it at a BanCSU account QR code.'
+
     error.value = ''
   } catch (err) {
     console.error('BanCSU QR camera error:', err)
 
-    // Try to clean up an instance that failed to start.
     if (scanner) {
       try {
         if (scanner.isScanning) {
           await scanner.stop()
         }
+
         await scanner.clear()
       } catch (cleanupError) {
-        console.warn('Scanner cleanup:', cleanupError)
+        console.warn(
+          'Scanner cleanup:',
+          cleanupError,
+        )
       }
     }
 
@@ -250,11 +373,11 @@ async function startScanner() {
     scannerActive.value = false
 
     const details =
-      err instanceof Error ? err.message : String(err)
+      err instanceof Error
+        ? err.message
+        : String(err)
 
-    if (
-      /permission|denied|notallowed/i.test(details)
-    ) {
+    if (/permission|denied|notallowed/i.test(details)) {
       scanMessage.value =
         'Camera permission was denied. Click the icon beside the address bar, allow Camera access, then try again.'
     } else if (
@@ -289,13 +412,19 @@ async function stopScanner() {
       await currentScanner.stop()
     }
   } catch (err) {
-    console.warn('Unable to stop camera cleanly:', err)
+    console.warn(
+      'Unable to stop camera cleanly:',
+      err,
+    )
   }
 
   try {
     await currentScanner.clear()
   } catch (err) {
-    console.warn('Unable to clear scanner:', err)
+    console.warn(
+      'Unable to clear scanner:',
+      err,
+    )
   }
 
   if (scanner === currentScanner) {
@@ -304,6 +433,10 @@ async function stopScanner() {
 
   scannerActive.value = false
 }
+
+// =========================================================
+// HANDLE SCANNED QR
+// =========================================================
 
 async function handleScannedCode(decoded: string) {
   let account = ''
@@ -333,7 +466,8 @@ async function handleScannedCode(decoded: string) {
 
   await stopScanner()
 
-  scanMessage.value = 'QR detected. Opening the transfer form...'
+  scanMessage.value =
+    'QR detected. Opening the transfer form...'
 
   await router.push({
     path: '/transfer',
@@ -341,10 +475,17 @@ async function handleScannedCode(decoded: string) {
   })
 }
 
+// =========================================================
+// CLEAN UP
+// =========================================================
+
 onBeforeUnmount(() => {
   void stopScanner()
 })
 
+// =========================================================
+// PROVIDE SHARED BANKING FEATURE CONTEXT
+// =========================================================
 
 provide('bankingFeatureContext', {
   bank,
@@ -370,7 +511,7 @@ provide('bankingFeatureContext', {
   saveQr,
   startScanner,
   stopScanner,
-  handleScannedCode
+  handleScannedCode,
 })
 </script>
 
@@ -379,7 +520,9 @@ provide('bankingFeatureContext', {
     <div class="page-heading">
       <div>
         <span class="eyebrow">MEMBER SERVICES</span>
+
         <h1>{{ pageTitle }}</h1>
+
         <p class="muted">
           {{
             page === 'history'
@@ -394,30 +537,50 @@ provide('bankingFeatureContext', {
       </RouterLink>
     </div>
 
-    <div v-if="message" class="notice success">
+    <div
+      v-if="message"
+      class="notice success"
+      role="status"
+    >
       ✓ {{ message }}
     </div>
 
-    <div v-if="error" class="notice error">
+    <div
+      v-if="error"
+      class="notice error"
+      role="alert"
+    >
       {{ error }}
     </div>
 
     <!-- TRANSFER, DEPOSIT AND WITHDRAWAL -->
-    <MemberMoneyFeature v-if="['transfer', 'deposit', 'withdraw'].includes(page)" />
+    <MemberMoneyFeature
+      v-if="['transfer', 'deposit', 'withdraw'].includes(page)"
+    />
 
     <!-- TRANSACTION HISTORY -->
-    <MemberHistoryFeature v-else-if="page === 'history'" />
+    <MemberHistoryFeature
+      v-else-if="page === 'history'"
+    />
 
     <!-- MY QR -->
-    <MemberQrFeature v-else-if="page === 'qr'" />
+    <MemberQrFeature
+      v-else-if="page === 'qr'"
+    />
 
     <!-- SCAN QR -->
-    <MemberScanFeature v-else-if="page === 'scan'" />
+    <MemberScanFeature
+      v-else-if="page === 'scan'"
+    />
 
     <!-- LOAN -->
-    <MemberLoanFeature v-else-if="page === 'loan'" />
+    <MemberLoanFeature
+      v-else-if="page === 'loan'"
+    />
 
     <!-- PROFILE -->
-    <MemberProfileFeature v-else-if="page === 'profile'" />
+    <MemberProfileFeature
+      v-else-if="page === 'profile'"
+    />
   </section>
 </template>

@@ -19,21 +19,8 @@ const role = computed<'member' | 'organization' | 'admin'>(() => {
 })
 
 // Login form
-const username = ref(
-  adminLogin.value
-    ? 'admin'
-    : route.query.type === 'organization'
-      ? ''
-      : 'wonwoo.jeon',
-)
-
-const password = ref(
-  adminLogin.value
-    ? 'admin123'
-    : route.query.type === 'organization'
-      ? ''
-      : 'password',
-)
+const username = ref('')
+const password = ref('')
 
 const otp = ref('')
 const otpStep = ref(false)
@@ -252,38 +239,8 @@ function backToLogin() {
           </button>
         </form>
 
-        <!-- DEMO CREDENTIALS -->
-        <div class="demo-note">
-          <strong>Your credentials</strong>
 
-          <template v-if="role === 'admin'">
-            <br />
-            Username: <code>admin</code>
-            <br />
-            Password: <code>admin123</code>
-          </template>
 
-          <template v-else-if="role === 'member'">
-            <br />
-            Username: <code>wonwoo.jeon</code>
-            <br />
-            Password: <code>password</code>
-          </template>
-
-          <template v-else>
-            <br />
-            Register an organization first, then sign in after admin approval.
-          </template>
-
-          <template v-if="otpStep || role !== 'admin'">
-            <br />
-            Demo OTP: <code>123456</code>
-          </template>
-
-          <br />
-          Demo PIN for transfers/withdrawals:
-          <code>123456</code>
-        </div>
 
         <!-- REGISTRATION -->
         <p
